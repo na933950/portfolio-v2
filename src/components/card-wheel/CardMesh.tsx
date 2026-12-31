@@ -2,17 +2,19 @@ import { useEffect, useMemo, useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { MeshBasicMaterial, MeshStandardMaterial, Vector2 } from "three";
-import type { BufferGeometry, Group, Mesh } from "three";
+import type { BufferGeometry, Group, Mesh, Texture } from "three";
 import type { CardItem } from "../../data/cards";
 import { applyCardFlex, createCardBorderGeometry } from "./cardGeometry";
 import { createCardFaceTexture } from "./cardFaceTexture";
-import { cardHeight, cardWidth } from "./constants";
+import { PosterTexture } from "./PosterTexture";
+import { cardHeight, cardWidth, paperBumpScale } from "./constants";
 import type { CursorFlexState } from "./constants";
 
 export function CardMesh({
   card,
   angle,
   geometry,
+  paperTexture,
   windState,
   cursorFlexState,
   onSelect,
@@ -20,6 +22,7 @@ export function CardMesh({
   card: CardItem;
   angle: number;
   geometry: BufferGeometry;
+  paperTexture: Texture;
   windState: { value: number };
   cursorFlexState: CursorFlexState;
   onSelect: (cardGroup: Group) => void;
@@ -30,8 +33,8 @@ export function CardMesh({
   const borderMeshRef = useRef<Mesh>(null);
   const borderMaterialRef = useRef<MeshBasicMaterial>(null);
   const faceTexture = useMemo(
-    () => createCardFaceTexture(card.id, card.color),
-    [card.id, card.color],
+    () => createCardFaceTexture(card.id, card.color, card.title),
+    [card.id, card.color, card.title],
   );
   const faceUniforms = useMemo(
     () => ({
@@ -43,6 +46,8 @@ export function CardMesh({
   const faceMaterial = useMemo(() => {
     const material = new MeshStandardMaterial({
       map: faceTexture,
+      bumpMap: paperTexture,
+      bumpScale: paperBumpScale,
       roughness: 0.65,
     });
     material.onBeforeCompile = (shader) => {
@@ -69,7 +74,25 @@ diffuseColor.rgb += vec3(0.012, 0.01, 0.009) * cardLightHalo * uCardHighlight;`,
     };
     material.customProgramCacheKey = () => "card-pointer-sheen";
     return material;
-  }, [faceTexture, faceUniforms]);
+  }, [faceTexture, faceUniforms, paperTexture]);
+  const backFaceMaterial = useMemo(
+    () =>
+      new MeshStandardMaterial({
+        color: card.color,
+        bumpMap: paperTexture,
+        bumpScale: paperBumpScale,
+        roughness: 0.65,
+      }),
+    [card.color, paperTexture],
+  );
+  const edgeMaterial = useMemo(
+    () =>
+      new MeshStandardMaterial({
+        color: card.edgeColor,
+        roughness: 0.65,
+      }),
+    [card.edgeColor],
+  );
   const cardGeometry = useMemo(() => geometry.clone(), [geometry]);
   const borderGeometry = useMemo(createCardBorderGeometry, []);
   const basePositions = useMemo(
@@ -144,17 +167,19 @@ diffuseColor.rgb += vec3(0.012, 0.01, 0.009) * cardLightHalo * uCardHighlight;`,
           flexMotion.asymmetry,
           cursorFlex,
         );
-        applyCardFlex(
-          borderFlexGeometry,
-          borderBasePositions,
-          bendState.amount,
-          -wind * flexMotion.windAmplitude,
-          flexMotion.irregularity +
-            Math.abs(wind) * flexMotion.windRipple,
-          flexMotion.phase,
-          flexMotion.asymmetry,
-          cursorFlex,
-        );
+        if ((borderMaterialRef.current?.opacity ?? 0) > 0) {
+          applyCardFlex(
+            borderFlexGeometry,
+            borderBasePositions,
+            bendState.amount,
+            -wind * flexMotion.windAmplitude,
+            flexMotion.irregularity + Math.abs(wind) * flexMotion.windRipple,
+            flexMotion.phase,
+            flexMotion.asymmetry,
+            cursorFlex,
+            false, // The border uses an unlit material and does not need normals.
+          );
+        }
       };
 
       updateFlex();
@@ -188,16 +213,18 @@ diffuseColor.rgb += vec3(0.012, 0.01, 0.009) * cardLightHalo * uCardHighlight;`,
   useEffect(() => () => borderGeometry.dispose(), [borderGeometry]);
   useEffect(() => () => faceTexture.dispose(), [faceTexture]);
   useEffect(() => () => faceMaterial.dispose(), [faceMaterial]);
+  useEffect(() => () => backFaceMaterial.dispose(), [backFaceMaterial]);
+  useEffect(() => () => edgeMaterial.dispose(), [edgeMaterial]);
   useEffect(() => {
     const group = hoverGroupRef.current;
     const borderMaterial = borderMaterialRef.current;
-    if (!group || !borderMaterial) return;
+    if (!group || !borderMaterial || card.poster) return;
 
     group.userData.hoverBorderMaterial = borderMaterial;
     return () => {
       delete group.userData.hoverBorderMaterial;
     };
-  }, []);
+  }, [card.poster]);
 
   return (
     <group
@@ -225,16 +252,19 @@ diffuseColor.rgb += vec3(0.012, 0.01, 0.009) * cardLightHalo * uCardHighlight;`,
         }}
       >
         <primitive object={faceMaterial} attach="material-0" />
-        <meshStandardMaterial
-          attach="material-1"
-          color={card.color}
-          roughness={0.65}
-        />
-        <meshStandardMaterial
-          attach="material-2"
-          color={card.color}
-          roughness={0.65}
-        />
+        <primitive object={backFaceMaterial} attach="material-1" />
+        <primitive object={edgeMaterial} attach="material-2" />
+        {card.poster && (
+          <PosterTexture
+            url={card.poster}
+            frontMaterial={faceMaterial}
+            backMaterial={backFaceMaterial}
+            edgeMaterial={edgeMaterial}
+            defaultFrontTexture={faceTexture}
+            defaultBackColor={card.color}
+            defaultEdgeColor={card.edgeColor}
+          />
+        )}
         <mesh
           ref={borderMeshRef}
           geometry={borderGeometry}

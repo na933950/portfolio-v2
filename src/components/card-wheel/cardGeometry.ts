@@ -33,8 +33,8 @@ export function createCardGeometry(): BufferGeometry {
     depth,
     bevelEnabled: true,
     bevelSegments: 3,
-    bevelSize: 0.01,
-    bevelThickness: 0.01,
+    bevelSize: 0.004,
+    bevelThickness: 0.004,
     curveSegments: 8,
   });
 
@@ -55,6 +55,10 @@ export function createCardGeometry(): BufferGeometry {
     positionAttribute.setUsage(DynamicDrawUsage);
   }
   geometry.computeVertexNormals();
+  // Flex only displaces Z. Keep a conservative bound so raycasting and
+  // frustum culling remain correct without rescanning every vertex per frame.
+  geometry.computeBoundingSphere();
+  if (geometry.boundingSphere) geometry.boundingSphere.radius += 2;
   return geometry;
 }
 
@@ -189,7 +193,45 @@ export function createCardBorderGeometry(): BufferGeometry {
     positionAttribute.setUsage(DynamicDrawUsage);
   }
   geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  if (geometry.boundingSphere) geometry.boundingSphere.radius += 2;
   return geometry;
+}
+
+type FlexBasis = {
+  phase: number;
+  asymmetry: number;
+  basePositions: Float32Array;
+  x: Float64Array;
+  y: Float64Array;
+  curl: Float64Array;
+  uneven: Float64Array;
+  wind: Float64Array;
+};
+
+const flexBases = new WeakMap<BufferGeometry, FlexBasis>();
+
+function getFlexBasis(geometry: BufferGeometry, basePositions: Float32Array, phase: number, asymmetry: number): FlexBasis {
+  const cached = flexBases.get(geometry);
+  if (cached && cached.basePositions === basePositions && cached.phase === phase && cached.asymmetry === asymmetry) return cached;
+  const count = geometry.getAttribute("position").count;
+  const basis: FlexBasis = {
+    phase, asymmetry, basePositions,
+    x: new Float64Array(count), y: new Float64Array(count),
+    curl: new Float64Array(count), uneven: new Float64Array(count), wind: new Float64Array(count),
+  };
+  for (let index = 0; index < count; index += 1) {
+    const x = basePositions[index * 3] / (cardWidth / 2);
+    const y = basePositions[index * 3 + 1] / (cardHeight / 2);
+    const corner = Math.pow(Math.abs(x * y), 1.5);
+    basis.x[index] = x;
+    basis.y[index] = y;
+    basis.curl[index] = x * x * (1 + asymmetry * x);
+    basis.uneven[index] = Math.sin((x * 1.4 + y * 0.35 + phase) * Math.PI) * corner;
+    basis.wind[index] = corner * (1 + asymmetry * x);
+  }
+  flexBases.set(geometry, basis);
+  return basis;
 }
 
 export function applyCardFlex(
@@ -201,32 +243,18 @@ export function applyCardFlex(
   phase: number,
   asymmetry: number,
   cursorFlex?: CursorFlexState,
+  updateNormals = true,
 ) {
   const positions = geometry.getAttribute("position");
+  const basis = getFlexBasis(geometry, basePositions, phase, asymmetry);
 
   for (let index = 0; index < positions.count; index += 1) {
     const offset = index * 3;
-    const x = basePositions[offset];
-    const y = basePositions[offset + 1];
-    const normalizedX = x / (cardWidth / 2);
-    const normalizedY = y / (cardHeight / 2);
-    const cornerInfluence = Math.pow(
-      Math.abs(normalizedX * normalizedY),
-      1.5,
-    );
-    const curl =
-      bend *
-      normalizedX *
-      normalizedX *
-      (1 + asymmetry * normalizedX);
-    const unevenFold =
-      irregularity *
-      Math.sin(
-        (normalizedX * 1.4 + normalizedY * 0.35 + phase) * Math.PI,
-      ) *
-      cornerInfluence;
-    const windFold =
-      windBend * cornerInfluence * (1 + asymmetry * normalizedX);
+    const normalizedX = basis.x[index];
+    const normalizedY = basis.y[index];
+    const curl = bend * basis.curl[index];
+    const unevenFold = irregularity * basis.uneven[index];
+    const windFold = windBend * basis.wind[index];
     let cursorFold = cursorFlex
       ? cursorFlex.amount *
         0.4 *
@@ -254,6 +282,5 @@ export function applyCardFlex(
   }
 
   positions.needsUpdate = true;
-  geometry.computeVertexNormals();
-  geometry.computeBoundingSphere();
+  if (updateNormals) geometry.computeVertexNormals();
 }

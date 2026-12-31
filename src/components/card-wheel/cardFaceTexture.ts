@@ -1,6 +1,7 @@
 import { CanvasTexture, SRGBColorSpace } from "three";
+import { fieldNote } from "../../data/cards";
 
-export function createCardFaceTexture(cardId: number, cardColor: string): CanvasTexture {
+export function createCardFaceTexture(cardId: number, cardColor: string, title?: string): CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 512;
   canvas.height = 700;
@@ -9,6 +10,16 @@ export function createCardFaceTexture(cardId: number, cardColor: string): Canvas
 
   context.fillStyle = cardColor;
   context.fillRect(0, 0, canvas.width, canvas.height);
+  if (title) {
+    context.fillStyle = "#403b37";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.font = "bold 84px Georgia, serif";
+    context.fillText(title, canvas.width / 2, canvas.height / 2, canvas.width - 48);
+    const texture = new CanvasTexture(canvas);
+    texture.colorSpace = SRGBColorSpace;
+    return texture;
+  }
   context.translate(canvas.width / 2, canvas.height / 2);
   context.scale(0.88, 0.88);
   context.translate(-canvas.width / 2, -canvas.height / 2);
@@ -23,13 +34,10 @@ export function createCardFaceTexture(cardId: number, cardColor: string): Canvas
   context.fillRect(48, 94, 416, 2);
 
   context.font = "bold 46px Georgia, serif";
-  context.fillText("A MOMENT", 48, 196);
-  context.fillText("TO NOTICE", 48, 252);
+  fieldNote.title.forEach((line, index) => context.fillText(line, 48, 196 + index * 56));
 
   context.font = "24px Georgia, serif";
-  context.fillText("Take a breath.", 48, 356);
-  context.fillText("Look a little closer.", 48, 396);
-  context.fillText("See what stands out.", 48, 436);
+  fieldNote.lines.forEach((line, index) => context.fillText(line, 48, 356 + index * 40));
 
   context.fillRect(48, 604, 416, 2);
   context.font = "500 16px Arial, sans-serif";

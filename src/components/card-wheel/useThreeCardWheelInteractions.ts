@@ -6,14 +6,17 @@ import { Draggable } from "gsap/Draggable";
 import { InertiaPlugin } from "gsap/InertiaPlugin";
 import {
   Color,
+  DirectionalLight,
   Euler,
   Group,
+  HemisphereLight,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
   PointLight,
   Quaternion,
   Raycaster,
+  SpotLight,
   Vector2,
   Vector3,
   type Object3D,
@@ -30,6 +33,12 @@ import {
   selectionTransitionDuration,
   wheelDragRadiansPerPixel,
   wheelRotationDuration,
+  roomBackdropColor,
+  roomFillIntensity,
+  roomGroundColor,
+  roomKeyIntensity,
+  roomSkyColor,
+  roomSpotColor,
 } from "./constants";
 import type { CursorFlexSetters, CursorFlexState } from "./constants";
 
@@ -51,11 +60,11 @@ function findCardGroup(object: Object3D | null): Group | null {
 
 export function useThreeCardWheelInteractions({
   rotation,
-  dragProxyRef,
+  dragProxy,
   closeSelectedCardRef,
 }: {
   rotation: number;
-  dragProxyRef: RefObject<HTMLDivElement | null>;
+  dragProxy: HTMLDivElement;
   closeSelectedCardRef: RefObject<(() => void) | null>;
 }) {
   const wheelRef = useRef<Group>(null);
@@ -104,13 +113,21 @@ export function useThreeCardWheelInteractions({
   const selectionTimelineRef = useRef<gsap.core.Timeline | null>(null);
   const spinScaleTweenRef = useRef<gsap.core.Tween | null>(null);
   const dragScaleTweenRef = useRef<gsap.core.Tween | null>(null);
-  const { camera, gl } = useThree();
+  const { camera, gl, scene } = useThree();
+  const roomBackdropMaterialRef = useRef<MeshStandardMaterial>(null);
   const roomPointLightRef = useRef<PointLight>(null);
+  const roomHemisphereLightRef = useRef<HemisphereLight>(null);
+  const roomFillLightRef = useRef<DirectionalLight>(null);
+  const roomSpotLightRef = useRef<SpotLight>(null);
+  const posterProjectorLightRef = useRef<SpotLight>(null);
 
   const animateCardHover = (cardGroup: Group, hovered: boolean) => {
     const baseX = cardGroup.userData.hoverBaseX;
     const baseZ = cardGroup.userData.hoverBaseZ;
     if (typeof baseX !== "number" || typeof baseZ !== "number") return;
+    const hoverScale =
+      cards.find(({ id }) => id === cardGroup.userData.cardId)?.scene?.hover
+        ?.cardScale ?? 1.05;
 
     const baseRadius = Math.hypot(baseX, baseZ);
     const targetRadius = baseRadius + (hovered ? 0.22 : 0);
@@ -135,9 +152,9 @@ export function useThreeCardWheelInteractions({
       });
     }
     gsap.to(cardGroup.scale, {
-      x: hovered ? 1.05 : 1,
-      y: hovered ? 1.05 : 1,
-      z: hovered ? 1.05 : 1,
+      x: hovered ? hoverScale : 1,
+      y: hovered ? hoverScale : 1,
+      z: hovered ? hoverScale : 1,
       duration,
       ease: "power3.out",
       overwrite: "auto",
@@ -182,7 +199,7 @@ export function useThreeCardWheelInteractions({
     }
 
     hoveredCardRef.current = cardGroup;
-    setRoomTint(cardGroup, 1.3);
+    setSceneCue(cardGroup, "hover");
     hoveredTiltSettersRef.current = null;
     if (!cardGroup) return;
 
@@ -251,39 +268,173 @@ export function useThreeCardWheelInteractions({
     hoveredTiltSettersRef.current?.y(Math.PI - position.x * 0.04);
   };
 
-  const setRoomTint = (cardGroup: Group | null, strength = 1) => {
-    const light = roomPointLightRef.current;
-    if (!light) return;
-    if (!cardGroup) {
-      gsap.to(light, {
-        intensity: 0,
-        duration: 0.35,
-        ease: "power2.out",
-        overwrite: "auto",
-      });
-      return;
-    }
+  const animatePosterProjector = (
+    effect:
+      | {
+          intensity?: number;
+          color?: string;
+          dustOpacity?: number;
+          dustSpeed?: number;
+        }
+      | undefined,
+    duration: number,
+  ) => {
+    const projector = posterProjectorLightRef.current;
+    if (!projector) return;
 
-    const card = cards.find(({ id }) => id === cardGroup.userData.cardId);
-    if (!card) {
-      throw new Error(`No card data found for card ${cardGroup.userData.cardId}`);
-    }
-
-    const color = new Color(card.color).offsetHSL(0, 0.25, 0);
-    gsap.to(light.color, {
+    projector.userData.dustOpacity ??= 0;
+    projector.userData.dustSpeed ??= 0;
+    const color = new Color(effect?.color ?? "#fff0d6");
+    gsap.to(projector, {
+      intensity: effect?.intensity ?? 0,
+      duration,
+      ease: "power2.out",
+      overwrite: "auto",
+    });
+    gsap.to(projector.color, {
       r: color.r,
       g: color.g,
       b: color.b,
-      duration: 0.35,
+      duration,
       ease: "power2.out",
       overwrite: "auto",
     });
-    gsap.to(light, {
-      intensity: 44 * strength,
-      duration: 0.35,
+    gsap.to(projector.userData, {
+      dustOpacity: effect?.dustOpacity ?? 0,
+      dustSpeed: effect?.dustSpeed ?? 0,
+      duration,
       ease: "power2.out",
       overwrite: "auto",
     });
+  };
+
+  const setSceneCue = (
+    cardGroup: Group | null,
+    cue: "hover" | "select" | null,
+  ) => {
+    const card =
+      cardGroup && cue
+        ? cards.find(({ id }) => id === cardGroup.userData.cardId)
+        : undefined;
+    if (cardGroup && cue && !card) {
+      throw new Error(`No card data found for card ${cardGroup.userData.cardId}`);
+    }
+
+    const cardCue = card && cue ? card.scene?.[cue] : undefined;
+    const lighting = cardCue?.lighting;
+    const duration = lighting?.duration ?? (cue === "select" ? 0.65 : 0.35);
+    const accentColor = card
+      ? lighting?.color
+        ? new Color(lighting.color)
+        : new Color(card.color).offsetHSL(0, 0.25, 0)
+      : null;
+    const keyColor = new Color(
+      card ? lighting?.keyColor ?? roomSpotColor : roomSpotColor,
+    );
+    const fillColor = new Color(
+      card ? lighting?.fillColor ?? roomSkyColor : roomSkyColor,
+    );
+    const groundColor = new Color(
+      card ? lighting?.groundColor ?? roomGroundColor : roomGroundColor,
+    );
+    const backgroundColor = new Color(
+      cardCue?.background?.color ?? roomBackdropColor,
+    );
+    const light = roomPointLightRef.current;
+    if (accentColor && light) {
+      gsap.to(light.color, {
+        r: accentColor.r,
+        g: accentColor.g,
+        b: accentColor.b,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+    if (light) {
+      gsap.to(light, {
+        intensity: card ? lighting?.intensity ?? (cue === "select" ? 66 : 57.2) : 0,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+
+    const keyLight = roomSpotLightRef.current;
+    if (keyLight) {
+      gsap.to(keyLight.color, {
+        r: keyColor.r,
+        g: keyColor.g,
+        b: keyColor.b,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+      gsap.to(keyLight, {
+        intensity: lighting?.keyIntensity ?? roomKeyIntensity,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+    const fillLight = roomFillLightRef.current;
+    if (fillLight) {
+      gsap.to(fillLight.color, {
+        r: fillColor.r,
+        g: fillColor.g,
+        b: fillColor.b,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+      gsap.to(fillLight, {
+        intensity: lighting?.fillIntensity ?? roomFillIntensity,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+    const ambientLight = roomHemisphereLightRef.current;
+    if (ambientLight) {
+      gsap.to(ambientLight.groundColor, {
+        r: groundColor.r,
+        g: groundColor.g,
+        b: groundColor.b,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+
+    if (scene.background instanceof Color) {
+      gsap.to(scene.background, {
+        r: backgroundColor.r,
+        g: backgroundColor.g,
+        b: backgroundColor.b,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+    const backdropMaterial = roomBackdropMaterialRef.current;
+    if (backdropMaterial) {
+      gsap.to(backdropMaterial.color, {
+        r: backgroundColor.r,
+        g: backgroundColor.g,
+        b: backgroundColor.b,
+        duration,
+        ease: "power2.out",
+        overwrite: "auto",
+      });
+    }
+
+    const projectorEffect = cardCue?.effects?.find(
+      (effect) => effect.type === "poster-projector",
+    );
+    animatePosterProjector(
+      projectorEffect?.type === "poster-projector" ? projectorEffect : undefined,
+      duration,
+    );
   };
 
   const setSelectedCardHovered = (hovered: boolean) => {
@@ -291,7 +442,6 @@ export function useThreeCardWheelInteractions({
     selectedCardHoveredRef.current = hovered;
 
     const selectedCard = selectedCardRef.current;
-    setRoomTint(selectedCard, hovered ? 1.3 : 0);
     if (!selectedCard) return;
     const cardMesh = getCardMesh(selectedCard);
     if (!cardMesh) return;
@@ -484,13 +634,15 @@ export function useThreeCardWheelInteractions({
   };
 
   const returnCardToWheel = (cardGroup: Group) => {
+    selectionDelayRef.current?.kill();
+    selectionDelayRef.current = null;
     killSelectionTweens(cardGroup);
     const cardMesh = getCardMesh(cardGroup);
     cursorFlexSettersRef.current?.amount(0);
     cursorFlexSettersRef.current?.wakeAmount(0);
     cursorFlexSettersRef.current?.highlightAmount(0);
     setSelectedCardHovered(false);
-    setRoomTint(null);
+    setSceneCue(null, null);
     selectedTiltSettersRef.current = null;
     if (cardMesh) gsap.killTweensOf(cardMesh.rotation);
     const baseX = cardGroup.userData.hoverBaseX;
@@ -612,6 +764,9 @@ export function useThreeCardWheelInteractions({
     const targetRotation = new Euler().setFromQuaternion(targetQuaternion);
     const nearestAngle = (current: number, target: number) =>
       current + Math.atan2(Math.sin(target - current), Math.cos(target - current));
+    const selectedScale =
+      cards.find(({ id }) => id === cardGroup.userData.cardId)?.scene?.select
+        ?.cardScale ?? 1.35;
 
     killSelectionTweens(cardGroup);
     const timeline = gsap.timeline();
@@ -642,9 +797,9 @@ export function useThreeCardWheelInteractions({
       .to(
         cardGroup.scale,
         {
-          x: 1.35,
-          y: 1.35,
-          z: 1.35,
+          x: selectedScale,
+          y: selectedScale,
+          z: selectedScale,
           duration: selectionTransitionDuration,
           ease: "power3.inOut",
         },
@@ -654,6 +809,11 @@ export function useThreeCardWheelInteractions({
 
   const handleCardSelect = (cardGroup: Group) => {
     if (selectedCardRef.current === cardGroup) {
+      const destination = cards.find((card) => card.id === cardGroup.userData.cardId)?.href;
+      if (destination) {
+        window.location.assign(destination);
+        return;
+      }
       selectionDelayRef.current?.kill();
       returnCardToWheel(cardGroup);
       return;
@@ -683,6 +843,7 @@ export function useThreeCardWheelInteractions({
     cardHoverTimerRef.current?.kill();
     idleTimerRef.current?.kill();
     setHoveredCard(null);
+    setSceneCue(cardGroup, "select");
 
     const wasPaused = spinPausedRef.current;
     setSpinPaused(true, selectionStopDuration);
@@ -734,9 +895,6 @@ export function useThreeCardWheelInteractions({
   );
 
   useEffect(() => {
-    const proxy = dragProxyRef.current;
-    if (!proxy) return;
-
     const setWind = gsap.quickTo(windState.current, "value", {
       duration: 0.3,
       ease: "power2.out",
@@ -767,7 +925,7 @@ export function useThreeCardWheelInteractions({
       setWind(-Math.sign(angularVelocity) * normalizedSpeed ** 2);
     };
 
-    const [draggable] = Draggable.create(proxy, {
+    const [draggable] = Draggable.create(dragProxy, {
       type: "x",
       trigger: gl.domElement,
       inertia: true,
@@ -810,7 +968,7 @@ export function useThreeCardWheelInteractions({
       windToRef.current = null;
       setWind.tween.kill();
     };
-  }, [dragProxyRef, gl.domElement]);
+  }, [dragProxy, gl.domElement]);
 
   useEffect(() => {
     const canvas = gl.domElement;
@@ -865,6 +1023,24 @@ export function useThreeCardWheelInteractions({
       selectionTimelineRef.current?.kill();
       spinScaleTweenRef.current?.kill();
       dragScaleTweenRef.current?.kill();
+      wheelRef.current?.traverse((object) => {
+        gsap.killTweensOf(object.position);
+        gsap.killTweensOf(object.rotation);
+        gsap.killTweensOf(object.scale);
+        if (object instanceof Mesh && object.material instanceof MeshBasicMaterial) {
+          gsap.killTweensOf(object.material);
+        }
+      });
+      const lights = [roomPointLightRef.current, roomHemisphereLightRef.current, roomFillLightRef.current, roomSpotLightRef.current, posterProjectorLightRef.current];
+      for (const light of lights) {
+        if (!light) continue;
+        gsap.killTweensOf(light);
+        gsap.killTweensOf(light.color);
+        gsap.killTweensOf(light.userData);
+      }
+      if (roomHemisphereLightRef.current) gsap.killTweensOf(roomHemisphereLightRef.current.groundColor);
+      if (roomBackdropMaterialRef.current) gsap.killTweensOf(roomBackdropMaterialRef.current.color);
+      if (scene.background instanceof Color) gsap.killTweensOf(scene.background);
     },
     [],
   );
@@ -880,8 +1056,13 @@ export function useThreeCardWheelInteractions({
     dragRotationRef,
     windState,
     cursorFlexState,
+    roomBackdropMaterialRef,
     handleCardSelect,
     handleSurfaceClick,
     roomPointLightRef,
+    roomHemisphereLightRef,
+    roomFillLightRef,
+    roomSpotLightRef,
+    posterProjectorLightRef,
   };
 }
